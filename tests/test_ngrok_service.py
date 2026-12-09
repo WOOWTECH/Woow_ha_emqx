@@ -19,6 +19,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -106,6 +107,12 @@ class FakeBroker:
         code = self.policy(username)
         if code is None:
             return
+        if isinstance(code, bytes):  # a raw (broken) answer, then the connection closes
+            conn.sendall(code)
+            return
+        if isinstance(code, tuple):  # ("late", seconds, code): the CONNACK comes too late
+            time.sleep(code[1])
+            code = code[2]
         conn.sendall(bytes([0x20, 0x02, 0x00, code]))
         if code == 0:
             self.seen[-1]["after"] = stream.read(2)
@@ -145,7 +152,7 @@ class NgrokHarness(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             return sock.getsockname()[1]
 
-    def run_service(self, port: int, rounds: int = 1, env_vars=(), **options):
+    def run_service(self, port: int, rounds: int = 1, env_vars=(), default_intervals=False, **options):
         opts = {"ngrok_enabled": True, "ngrok_authtoken": "tok-123", "ngrok_proxy_protocol": True,
                 **options, "env_vars": [{"name": n, "value": v} for n, v in env_vars]}
         (self.tmp / "options.json").write_text(json.dumps(opts))
@@ -157,14 +164,13 @@ class NgrokHarness(unittest.TestCase):
                                 BASHIO_STUB + f"\nsource {LIB}")
         path = self.tmp / "run"
         path.write_text(script)
-        return subprocess.run(
-            ["bash", str(path)],
-            env={"PATH": self.path, "TEST_OPTIONS": str(self.tmp / "options.json"),
-                 "WOOW_EMQX_NGROK_PORT": str(port), "WOOW_EMQX_NGROK_ROUNDS": str(rounds),
-                 "WOOW_EMQX_NGROK_WAIT_SECONDS": "0", "WOOW_EMQX_NGROK_RECHECK_SECONDS": "0",
-                 "WOOW_EMQX_NGROK_ANNOUNCE_TRIES": "1", "WOOW_EMQX_PROBE_TIMEOUT": "2"},
-            capture_output=True, text=True, timeout=60,
-        )
+        env = {"PATH": self.path, "TEST_OPTIONS": str(self.tmp / "options.json"),
+               "WOOW_EMQX_NGROK_PORT": str(port), "WOOW_EMQX_NGROK_ROUNDS": str(rounds),
+               "WOOW_EMQX_NGROK_WAIT_SECONDS": "0", "WOOW_EMQX_NGROK_RECHECK_SECONDS": "0",
+               "WOOW_EMQX_NGROK_ANNOUNCE_TRIES": "1", "WOOW_EMQX_PROBE_TIMEOUT": "2"}
+        if default_intervals:  # `sleep` is a stub that only prints its argument
+            del env["WOOW_EMQX_NGROK_WAIT_SECONDS"], env["WOOW_EMQX_NGROK_RECHECK_SECONDS"]
+        return subprocess.run(["bash", str(path)], env=env, capture_output=True, text=True, timeout=60)
 
     @staticmethod
     def ngrok_lines(proc) -> list[str]:
@@ -298,6 +304,88 @@ class RefusedTunnelTest(NgrokHarness):
         self.assertEqual(self.ngrok_lines(proc), [])
         self.assertEqual(len(broker.seen), 2)
         self.assertIn("[ERROR]", proc.stdout)
+
+
+class VerdictTest(NgrokHarness):
+    """Only CONNACK 4 (bad username or password) and 5 (not authorized) mean that EMQX checked the
+    credentials. 0 lets the client in; 1 (protocol version), 2 (client id) and 3 (server unavailable)
+    come from checks that do not run authentication. Anything but 4 or 5 on either probe, a broken
+    answer or one that comes too late keeps the tunnel closed (fail closed)."""
+
+    def test_codes_0_to_5_on_the_probe_without_a_username(self) -> None:
+        for code in range(6):
+            with self.subTest(code=code):
+                broker = self.broker(lambda username, code=code: code if username is None else 4)
+                proc = self.run_service(broker.port)
+                opened = bool(self.ngrok_lines(proc))
+                self.assertEqual(opened, code in (4, 5), proc.stdout)
+                self.assertEqual(len(broker.seen), 2 if code in (4, 5) else 1)
+                if not opened:
+                    self.assertEqual(len([l for l in proc.stdout.splitlines() if l.startswith("[ERROR]")]), 1,
+                                     proc.stdout)
+
+    def test_codes_0_to_5_on_the_probe_with_made_up_credentials(self) -> None:
+        for code in range(6):
+            with self.subTest(code=code):
+                broker = self.broker(lambda username, code=code: 5 if username is None else code)
+                proc = self.run_service(broker.port)
+                self.assertEqual(bool(self.ngrok_lines(proc)), code in (4, 5), proc.stdout)
+                self.assertEqual(len(broker.seen), 2)
+
+    def test_a_refusal_that_is_not_about_credentials_says_so(self) -> None:
+        for code in (1, 2, 3, 0x87):
+            with self.subTest(code=code):
+                broker = self.broker(lambda username, code=code: code)
+                proc = self.run_service(broker.port)
+                self.assertEqual(self.ngrok_lines(proc), [])
+                errors = [l for l in proc.stdout.splitlines() if l.startswith("[ERROR]")]
+                self.assertEqual(len(errors), 1, proc.stdout)
+                self.assertIn(f"代碼 {code} ", errors[0])
+
+    def test_broken_or_late_answers_keep_the_tunnel_closed(self) -> None:
+        answers = {
+            "closed without an answer": b"",
+            "half a CONNACK": b"\x20\x02",
+            "not a CONNACK": b"\x30\x02\x00\x05",
+            "wrong length": b"\x20\x03\x00\x05",
+            "session present": b"\x20\x02\x01\x05",
+            "too late": ("late", 3, 5),  # WOOW_EMQX_PROBE_TIMEOUT is 2 s here
+        }
+        for probe in ("without a username", "with made-up credentials"):
+            for label, answer in answers.items():
+                with self.subTest(probe=probe, answer=label):
+                    if probe == "without a username":
+                        policy = lambda username, answer=answer: answer if username is None else 4
+                    else:
+                        policy = lambda username, answer=answer: 5 if username is None else answer
+                    broker = self.broker(policy)
+                    proc = self.run_service(broker.port)
+                    self.assertEqual(self.ngrok_lines(proc), [], proc.stdout)
+                    self.assertIn("[ERROR]", proc.stdout)
+
+    def test_a_running_tunnel_stops_when_the_answer_is_no_longer_an_auth_verdict(self) -> None:
+        for later in (3, 0, None):
+            with self.subTest(later=later):
+                calls = []
+
+                def policy(username, later=later):
+                    calls.append(username)
+                    return SECURE(username) if len(calls) <= 2 else later
+
+                broker = self.broker(policy)
+                proc = self.run_service(broker.port, rounds=2)
+                self.assertEqual(len(self.ngrok_lines(proc)), 1, proc.stdout)
+                self.assertEqual(proc.stdout.count("[ERROR] 停止 ngrok 通道"), 1, proc.stdout)
+
+    def test_default_intervals(self) -> None:
+        # While the tunnel runs it is checked every 30 s; while it waits for authentication, every 60 s.
+        broker = self.broker(SECURE)
+        proc = self.run_service(broker.port, rounds=2, default_intervals=True)
+        self.assertEqual(len(self.ngrok_lines(proc)), 1, proc.stdout)
+        self.assertEqual([l for l in proc.stdout.splitlines() if l.startswith("SLEEP ")], ["SLEEP 30"])
+        broker = self.broker(OPEN)
+        proc = self.run_service(broker.port, rounds=2, default_intervals=True)
+        self.assertEqual([l for l in proc.stdout.splitlines() if l.startswith("SLEEP ")], ["SLEEP 60"])
 
 
 if __name__ == "__main__":
