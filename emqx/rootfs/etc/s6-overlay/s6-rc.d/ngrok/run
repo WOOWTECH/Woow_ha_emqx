@@ -33,9 +33,13 @@ fi
 args+=(--log stdout)
 
 # Seconds between checks while waiting for authentication / while the tunnel
-# runs; the number of rounds is limited only in tests.
+# runs; the number of rounds is limited only in tests. While the tunnel runs,
+# the interval is how long it can stay open after authentication is turned off
+# in the Dashboard, so it is short: a check is two small connections to the
+# local listener, and EMQX logs at most one authentication_failure warning per
+# minute (its log throttling), so checking every 30 s costs next to nothing.
 readonly WAIT_SECONDS="${WOOW_EMQX_NGROK_WAIT_SECONDS:-60}"
-readonly RECHECK_SECONDS="${WOOW_EMQX_NGROK_RECHECK_SECONDS:-300}"
+readonly RECHECK_SECONDS="${WOOW_EMQX_NGROK_RECHECK_SECONDS:-30}"
 readonly ROUNDS="${WOOW_EMQX_NGROK_ROUNDS:-0}"
 readonly NGROK_API="${WOOW_EMQX_NGROK_API:-http://127.0.0.1:4040/api/tunnels}"
 
@@ -78,8 +82,10 @@ report() {
             bashio::log.warning "ngrok 專用監聽埠 ${WOOW_EMQX_NGROK_LISTENER} 還連不上（EMQX 啟動中？）；稍後再試" ;;
         no-reply)
             bashio::log.error "ngrok 專用監聽埠 ${WOOW_EMQX_NGROK_LISTENER} 沒有正常回應 MQTT 連線（設定被改過？）；不開 ngrok 通道，稍後再試" ;;
+        refused-*)
+            bashio::log.error "不開 ngrok 通道：專用監聽埠 ${WOOW_EMQX_NGROK_LISTENER} 以 MQTT 代碼 ${1#refused-} 拒絕試連，這不是帳密檢查的結果（協定、用戶端 ID 或伺服器狀態），無法確認 EMQX 會檢查帳密；約一分鐘後再試" ;;
         anonymous | no-auth)
-            bashio::log.error "不開 ngrok 通道：EMQX 還沒有啟用 MQTT 驗證，沒有正確帳密也連得進來。請在 Dashboard 的 Access Control → Authentication 建立驗證並新增 MQTT 使用者（說明文件「在 Dashboard 開啟 MQTT 驗證」）；設好後幾分鐘內自動開通，不必重新啟動。" ;;
+            bashio::log.error "不開 ngrok 通道：EMQX 還沒有啟用 MQTT 驗證，沒有正確帳密也連得進來。請在 Dashboard 的 Access Control → Authentication 建立驗證並新增 MQTT 使用者（說明文件「在 Dashboard 開啟 MQTT 驗證」）；設好後約一分鐘內自動開通，不必重新啟動。" ;;
     esac
 }
 
@@ -97,7 +103,7 @@ while :; do
         pause="${RECHECK_SECONDS}"
     else
         if [[ -n "${agent}" ]]; then
-            bashio::log.error "停止 ngrok 通道：專用監聽埠不再要求正確的 MQTT 帳密"
+            bashio::log.error "停止 ngrok 通道：無法確認專用監聽埠仍要求正確的 MQTT 帳密（${reason}）"
             stop_agent
         fi
         report "${reason}"

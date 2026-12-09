@@ -43,9 +43,10 @@ woow_emqx::mqtt_string_format() {
 # woow_emqx::mqtt_connack <client-id> [<username> <password>]
 # Sends one MQTT 3.1.1 CONNECT to the ngrok listener the way ngrok delivers a
 # client (a PROXY protocol header first) and prints the CONNACK return code:
-# 0 = accepted, anything else = refused (4 bad username or password, 5 not
-# authorized). An accepted connection is closed again with DISCONNECT.
-# Returns 2 when nothing listens, 1 when no CONNACK comes back.
+# 0 accepted, 1 protocol version, 2 client id, 3 server unavailable, 4 bad
+# username or password, 5 not authorized. An accepted connection is closed
+# again with DISCONNECT. Returns 2 when nothing listens, 1 when no CONNACK
+# comes back (within WOOW_EMQX_PROBE_TIMEOUT seconds).
 woow_emqx::mqtt_connack() {
     local client_id="$1" username="${2:-}" password="${3:-}"
     local flags=2 payload length header fd reply
@@ -84,28 +85,38 @@ woow_emqx::mqtt_connack() {
     return 1
 }
 
+# woow_emqx::connack_verdict <code> <reason-if-accepted>: true only for an
+# authentication verdict, CONNACK 4 (bad username or password) or 5 (not
+# authorized). Anything else fails closed and prints why: the given reason for
+# 0 (accepted), refused-<code> for a refusal that does not come from checking
+# credentials (protocol, client id, server state).
+woow_emqx::connack_verdict() {
+    case "$1" in
+        4 | 5) return 0 ;;
+        0) echo "$2" ;;
+        *) echo "refused-$1" ;;
+    esac
+    return 1
+}
+
 # woow_emqx::ngrok_listener_check: true when the ngrok listener refuses a client
-# without a username AND a client with a made-up username and password, i.e.
-# EMQX checks the credentials of everyone who comes in through ngrok.
-# Otherwise prints why: unreachable, no-reply, anonymous or no-auth.
+# without a username AND a client with a made-up username and password, both
+# with an authentication verdict (CONNACK 4 or 5), i.e. EMQX checks the
+# credentials of everyone who comes in through ngrok. Anything else fails
+# closed and prints why: unreachable, no-reply (no CONNACK, or none in time),
+# anonymous, no-auth or refused-<code>.
 woow_emqx::ngrok_listener_check() {
     local token code status
     token=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n') || token="${RANDOM}${RANDOM}"
     if code=$(woow_emqx::mqtt_connack "woow-check-a-${token}"); then
-        if [[ "${code}" == 0 ]]; then
-            echo anonymous
-            return 1
-        fi
+        woow_emqx::connack_verdict "${code}" anonymous || return 1
     else
         status=$?
         if [[ "${status}" == 2 ]]; then echo unreachable; else echo no-reply; fi
         return 1
     fi
     if code=$(woow_emqx::mqtt_connack "woow-check-b-${token}" "woow-check-${token}" "x${token}${token}"); then
-        if [[ "${code}" == 0 ]]; then
-            echo no-auth
-            return 1
-        fi
+        woow_emqx::connack_verdict "${code}" no-auth || return 1
     else
         echo no-reply
         return 1
