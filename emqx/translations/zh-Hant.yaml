@@ -3,26 +3,16 @@ configuration:
   env_vars:
     name: 環境變數
     description: >-
-      用於進階設定的 EMQX 環境變數，只接受以 `EMQX_` 開頭的名稱；
-      環境變數優先於 Dashboard 的設定，記錄檔只印名稱、不印值。
-      修改後重新啟動外掛生效。
-      請參閱 https://www.emqx.io/docs/en/v5.0/admin/cfg.html
+      用於進階設定的 EMQX 環境變數，只接受以 `EMQX_` 開頭的名稱；環境變數優先於 Dashboard 的設定，記錄檔只印名稱、不印值。修改後重新啟動外掛生效。請參閱 https://www.emqx.io/docs/en/v5.0/admin/cfg.html
   ngrok_enabled:
     name: 對外開放 MQTT（ngrok）
     description: >-
-      透過你自己的 ngrok 帳號，把原生 MQTT 開成公開的 TCP 位址（位址會印在外掛記錄檔）。
-      轉發 EMQX 的 TCP listener：預設 1883；環境變數設了 EMQX_LISTENERS__TCP__DEFAULT__BIND
-      時轉發它的連接埠。⚠ 對外原生 MQTT 是明文 TCP（沒有 TLS），知道位址的人都能嘗試連線，
-      開啟前務必先在 Dashboard 設定 MQTT 驗證。8083（MQTT over WebSocket）不經 ngrok，
-      請改用 Cloudflare Tunnel。修改後重新啟動外掛生效。
+      透過你自己的 ngrok 帳號，把原生 MQTT 開成公開的 TCP 位址（位址會印在外掛記錄檔）。轉發 EMQX 的 TCP listener：預設 1883；環境變數設了 EMQX_LISTENERS__TCP__DEFAULT__BIND 時轉發它的連接埠。⚠ 對外原生 MQTT 是明文 TCP（沒有 TLS），知道位址的人都能嘗試連線，開啟前務必先在 Dashboard 設定 MQTT 驗證。8083（MQTT over WebSocket）不經 ngrok，請改用 Cloudflare Tunnel。修改後重新啟動外掛生效。
   ngrok_authtoken:
     name: ngrok Authtoken
     description: >-
-      你 ngrok 帳號的 authtoken（ngrok 後台可取）。開啟對外 MQTT 時要填；
-      沒填時 EMQX 照常運作，只是不會有對外位址。
+      你 ngrok 帳號的 authtoken（ngrok 後台可取）。開啟對外 MQTT 時要填；沒填時 EMQX 照常運作，只是不會有對外位址。
   ngrok_tcp_addr:
     name: ngrok 保留位址（選填）
     description: >-
-      填了就固定用這個位址（ngrok 付費的保留 TCP 位址，格式「主機:埠」，
-      例如 1.tcp.ngrok.io:12345，不要加 tcp://）；留空則每次重啟由 ngrok 隨機指派，
-      目前位址印在外掛記錄檔。
+      填了就固定用這個位址（ngrok 付費的保留 TCP 位址，格式「主機:埠」，例如 1.tcp.ngrok.io:12345，不要加 tcp://）；留空則每次重啟由 ngrok 隨機指派，目前位址印在外掛記錄檔。
