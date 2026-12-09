@@ -7,7 +7,7 @@
 
 ## 版本說明
 
-- **Add-on 版本**：5.9.2（Home Assistant 顯示的版本）
+- **Add-on 版本**：5.9.3（Home Assistant 顯示的版本）
 - **EMQX Broker 版本**：5.8.9
 
 EMQX 5.8.9 是最後一個 Apache-2.0 開源版本；EMQX 5.9 以後（含 6.x）改為
@@ -55,6 +55,19 @@ Add-on 版號 5.9.x 只代表 Add-on 本身的改版，不是 EMQX 5.9。
 本 Add-on 使用主機網路（host network），EMQX 直接在 Home Assistant 主機上監聽
 1883 等連接埠（預設值；可用 `env_vars` 改，見「與 Mosquitto Add-on 同時運行」），**沒有** `a0d7b954-emqx` 或 `core-mosquitto` 這類 Add-on 主機名稱
 （`a0d7b954-emqx` 是社群版 Add-on 的名稱，不適用於本 Add-on）。
+
+### 連接埠
+
+使用主機網路，所以 Add-on 頁面沒有「網路」區塊，不能在那裡改連接埠；下列預設值要改時用
+`env_vars`（例如 `EMQX_LISTENERS__TCP__DEFAULT__BIND`，見「與 Mosquitto Add-on 同時運行」）。
+
+| 連接埠 | 用途 |
+|--------|------|
+| 1883 | MQTT |
+| 8883 | MQTT over SSL/TLS |
+| 8083 | MQTT over WebSocket |
+| 8084 | MQTT over 安全 WebSocket（WSS） |
+| 18083 | EMQX Dashboard（Web UI；Home Assistant 側邊欄經 Ingress 開的也是它） |
 
 ### Home Assistant MQTT 整合
 - **Broker 主機**: `localhost`（或 `127.0.0.1`、`homeassistant`）
@@ -130,6 +143,12 @@ ngrok_tcp_addr: ""
 - **安全性**：開啟後 EMQX 的 MQTT 連接埠會公開在網際網路上；**務必先在 Dashboard 設定 MQTT 驗證**，
   否則任何人都能匿名連入（見上方「安全性提醒」）
 - 8083（MQTT over WebSocket）不在 ngrok 範圍內，請改用 Cloudflare Tunnel
+- **來源位址**：ngrok 在本機把連線轉給 EMQX，所以經 ngrok 連入的用戶端在 EMQX 看來都來自
+  `127.0.0.1`，不能依 IP 封鎖或辨識。EMQX 內建的授權規則（Authorization 的 File，也就是
+  `acl.conf`）允許 `127.0.0.1` 訂閱 `#` 與 `$SYS/#`，這條規則也會套用到經 ngrok 連入的用戶端；
+  從本機連線的 Home Assistant MQTT 整合也是 `127.0.0.1`，調整前請一併考慮。
+  PaaS 版的「對外 MQTT 傳遞真實來源位址（PROXY protocol）」本 Add-on 沒有：ngrok 轉發的是
+  區網用戶端也在用的 TCP listener，在它上面開 PROXY protocol 會讓區網用戶端全部連不上
 - TCP 位址穩定性：ngrok 自動指派的 TCP 位址在每次重啟後都可能改變；
   若需要重啟後仍維持固定的端口，請在 ngrok 帳號中設定保留的 TCP address 並填入 `ngrok_tcp_addr`
 
