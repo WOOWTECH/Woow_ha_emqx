@@ -12,17 +12,14 @@ configuration:
     name: Public MQTT (ngrok)
     description: >-
       Publish raw MQTT as a public TCP address through your own ngrok account
-      (plain TCP, no TLS; the address is printed in the add-on log). It
-      forwards EMQX's TCP listener: 1883, or the port set by
-      EMQX_LISTENERS__TCP__DEFAULT__BIND in the environment variables.
-      ⚠ While it is on, EMQX sees every client that comes in through ngrok as
-      127.0.0.1, which the built-in rules let read and write every topic (#
-      and $SYS/#): anyone who gets in can read all your devices' messages, and
-      per-account permissions no longer keep accounts apart. Turn it on only
-      when needed, after turning off anonymous access (allowed by default in
-      this add-on), and use strong MQTT passwords; see the security notes in
-      the documentation. 8083 (MQTT over WebSocket) does not go through ngrok;
-      use Cloudflare Tunnel for it. Takes effect when the add-on restarts.
+      (plain TCP, no TLS; the address is printed in the add-on log). The
+      tunnel leads to a dedicated EMQX listener that only listens on
+      127.0.0.1:11883; the LAN listener on 1883 is not affected. Clients that
+      come in through ngrok must sign in with MQTT credentials: the tunnel
+      does not open until MQTT authentication is enabled in EMQX (see the
+      MQTT authentication steps in the documentation). 8083 (MQTT over
+      WebSocket) does not go through ngrok; use Cloudflare Tunnel for it.
+      Takes effect when the add-on restarts.
   ngrok_authtoken:
     name: ngrok Authtoken
     description: >-
@@ -36,3 +33,13 @@ configuration:
       written host:port, for example 1.tcp.ngrok.io:12345, without tcp://.
       Leave empty to let ngrok assign a random address at every restart; the
       current address is printed in the add-on log.
+  ngrok_proxy_protocol:
+    name: Pass the real source address to EMQX (PROXY protocol)
+    description: >-
+      When on, EMQX sees each ngrok client's real source address (so you can
+      block by IP and tell devices apart). Legacy or free ngrok accounts do
+      not allow PROXY protocol, and the log then shows ERR_NGROK_9014: upgrade
+      to a paid ngrok plan. When off, the add-on does not open the ngrok
+      tunnel: without the real address every ngrok client would look like the
+      local 127.0.0.1 to EMQX and get the access EMQX's built-in rules give
+      local clients. Takes effect when the add-on restarts.

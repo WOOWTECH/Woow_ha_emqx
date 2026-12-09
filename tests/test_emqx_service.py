@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "emqx/rootfs/etc/s6-overlay/s6-rc.d/emqx/run"
 LIB = ROOT / "emqx/rootfs/usr/lib/woow-emqx/node-identity.sh"
+NGROK_LIB = ROOT / "emqx/rootfs/usr/lib/woow-emqx/ngrok-listener.sh"
 
 BASHIO_STUB = r"""
 bashio::log.info() { echo "[INFO] $*"; }
@@ -35,9 +36,10 @@ bashio::config() {
         'env_vars|keys') jq -r '.env_vars | keys[]' "${TEST_OPTIONS}" ;;
         env_vars\[*\].name) jq -r ".env_vars[${1//[^0-9]/}].name" "${TEST_OPTIONS}" ;;
         env_vars\[*\].value) jq -r ".env_vars[${1//[^0-9]/}].value" "${TEST_OPTIONS}" ;;
-        *) return 1 ;;
+        *) jq -r --arg k "$1" '.[$k] // empty' "${TEST_OPTIONS}" ;;
     esac
 }
+bashio::config.true() { [[ "$(bashio::config "$1")" == "true" ]]; }
 """
 
 
@@ -54,9 +56,9 @@ class ServiceHarness(unittest.TestCase):
         self.options = self.tmp / "options.json"
         self.set_env_vars([])
 
-    def set_env_vars(self, pairs: list[tuple[str, str]]) -> None:
+    def set_env_vars(self, pairs: list[tuple[str, str]], **options) -> None:
         self.options.write_text(
-            json.dumps({"env_vars": [{"name": n, "value": v} for n, v in pairs]})
+            json.dumps({**options, "env_vars": [{"name": n, "value": v} for n, v in pairs]})
         )
 
     def make_db(self, *names: str) -> None:
@@ -77,6 +79,7 @@ class ServiceHarness(unittest.TestCase):
         script = RUN.read_text(encoding="utf-8")
         script = script.replace("#!/command/with-contenv bashio", "#!/bin/bash")
         script = script.replace("/usr/lib/woow-emqx/node-identity.sh", str(LIB))
+        script = script.replace("/usr/lib/woow-emqx/ngrok-listener.sh", str(NGROK_LIB))
         script = script.replace("/data/emqx", str(self.state))
         script = script.replace(
             "exec /opt/emqx/bin/emqx foreground", 'echo "---ENV---"; env'
@@ -225,12 +228,78 @@ class EnvVarLogTest(ServiceHarness):
         self.assertEqual(exported["EMQX_LOG_DIR"], "/config/log")
 
 
+class NgrokListenerTest(ServiceHarness):
+    """The ngrok tunnel's own listener (add-on 5.9.3): added only with ngrok and
+    PROXY protocol on, loopback-only, PROXY protocol, no anonymous clients; env_vars
+    cannot weaken it; the LAN listeners are never touched."""
+
+    NGROK = "EMQX_LISTENERS__TCP__NGROK__"
+    EXPECTED = {
+        "EMQX_LISTENERS__TCP__NGROK__ENABLE": "true",
+        "EMQX_LISTENERS__TCP__NGROK__BIND": '"127.0.0.1:11883"',
+        "EMQX_LISTENERS__TCP__NGROK__PROXY_PROTOCOL": "true",
+        "EMQX_LISTENERS__TCP__NGROK__ENABLE_AUTHN": "quick_deny_anonymous",
+    }
+
+    def ngrok_env(self, exported: dict[str, str]) -> dict[str, str]:
+        return {k: v for k, v in exported.items() if k.startswith(self.NGROK)}
+
+    def test_listener_with_ngrok_and_proxy_protocol(self) -> None:
+        self.set_env_vars([], ngrok_enabled=True, ngrok_proxy_protocol=True)
+        proc, log, exported = self.run_service()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.ngrok_env(exported), self.EXPECTED)
+        self.assertIn("tcp:ngrok on 127.0.0.1:11883", log)
+
+    def test_no_listener_without_ngrok(self) -> None:
+        self.set_env_vars([], ngrok_enabled=False, ngrok_proxy_protocol=True)
+        _, _, exported = self.run_service()
+        self.assertEqual(self.ngrok_env(exported), {})
+
+    def test_no_listener_with_proxy_protocol_off(self) -> None:
+        self.set_env_vars([], ngrok_enabled=True, ngrok_proxy_protocol=False)
+        _, _, exported = self.run_service()
+        self.assertEqual(self.ngrok_env(exported), {})
+
+    def test_env_vars_cannot_weaken_the_listener(self) -> None:
+        self.set_env_vars([
+            ("EMQX_LISTENERS__TCP__NGROK__PROXY_PROTOCOL", "false"),
+            ("EMQX_LISTENERS__TCP__NGROK__ENABLE_AUTHN", "false"),
+            ("EMQX_LISTENERS__TCP__NGROK__BIND", '"0.0.0.0:11883"'),
+            ("EMQX_LISTENERS__TCP__NGROK__MAX_CONNECTIONS", "100"),
+        ], ngrok_enabled=True, ngrok_proxy_protocol=True)
+        _, _, exported = self.run_service()
+        self.assertEqual(self.ngrok_env(exported),
+                         {**self.EXPECTED, "EMQX_LISTENERS__TCP__NGROK__MAX_CONNECTIONS": "100"})
+
+    def test_lan_listeners_are_untouched(self) -> None:
+        for ngrok in (False, True):
+            with self.subTest(ngrok_enabled=ngrok):
+                self.set_env_vars([], ngrok_enabled=ngrok, ngrok_proxy_protocol=True)
+                _, _, exported = self.run_service()
+                lan = [k for k in exported if k.startswith("EMQX_LISTENERS__")
+                       and not k.startswith(self.NGROK)]
+                self.assertEqual(lan, [])
+        self.set_env_vars([("EMQX_LISTENERS__TCP__DEFAULT__BIND", "1885")],
+                          ngrok_enabled=True, ngrok_proxy_protocol=True)
+        _, _, exported = self.run_service()
+        self.assertEqual(exported["EMQX_LISTENERS__TCP__DEFAULT__BIND"], "1885")
+        self.assertNotIn("EMQX_LISTENERS__TCP__DEFAULT__ENABLE_AUTHN", exported)
+        self.assertNotIn("EMQX_LISTENERS__TCP__DEFAULT__PROXY_PROTOCOL", exported)
+
+    def test_authorization_rules_are_not_changed(self) -> None:
+        for path in (RUN, NGROK_LIB, ROOT / "emqx/rootfs/etc/s6-overlay/s6-rc.d/ngrok/run"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("EMQX_AUTHORIZATION", text, path)
+            self.assertNotIn("acl.conf", text, path)
+
+
 class StaticTest(unittest.TestCase):
     def test_run_script_is_executable(self) -> None:
         self.assertTrue(os.access(RUN, os.X_OK))
 
     def test_scripts_parse(self) -> None:
-        for path in (RUN, LIB):
+        for path in (RUN, LIB, NGROK_LIB, ROOT / "emqx/rootfs/etc/s6-overlay/s6-rc.d/ngrok/run"):
             subprocess.run(["bash", "-n", str(path)], check=True)
 
 
@@ -241,6 +310,18 @@ class AddonConfigTest(unittest.TestCase):
         config = yaml.safe_load((ROOT / "emqx/config.yaml").read_text())
         self.assertTrue(config["host_network"])
         self.assertEqual(config["watchdog"], "http://[HOST]:[PORT:18083]/api/v5/status")
+
+    def test_ngrok_proxy_protocol_option(self) -> None:
+        import yaml
+
+        config = yaml.safe_load((ROOT / "emqx/config.yaml").read_text())
+        self.assertIs(config["options"]["ngrok_proxy_protocol"], True)
+        self.assertEqual(config["schema"]["ngrok_proxy_protocol"], "bool")
+        for lang in ("en", "zh-Hant"):
+            translation = yaml.safe_load((ROOT / f"emqx/translations/{lang}.yaml").read_text())
+            entry = translation["configuration"]["ngrok_proxy_protocol"]
+            self.assertTrue(entry["name"])
+            self.assertIn("ERR_NGROK_9014", entry["description"])
 
 
 if __name__ == "__main__":

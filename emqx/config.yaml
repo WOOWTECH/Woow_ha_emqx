@@ -25,6 +25,7 @@ options:
   ngrok_enabled: false
   ngrok_authtoken: ""
   ngrok_tcp_addr: ""
+  ngrok_proxy_protocol: true
 host_network: true
 schema:
   env_vars:
@@ -33,3 +34,4 @@ schema:
   ngrok_enabled: bool
   ngrok_authtoken: password?
   ngrok_tcp_addr: str?
+  ngrok_proxy_protocol: bool
