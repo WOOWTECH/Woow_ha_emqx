@@ -34,6 +34,19 @@ Add-on 版號 5.9.x 只代表 Add-on 本身的改版，不是 EMQX 5.9。
 - **開啟 ngrok 等於把 1883 公開到網際網路**：`ngrok_enabled: true` 時，任何知道 ngrok
   位址的人都能從網際網路連到你的 Broker；若尚未設定驗證，等於**任何人都能匿名連入**、
   讀取與控制你的智慧家庭訊息。**開啟 ngrok 前務必先完成下方的驗證設定。**
+- **開了 ngrok，連進來的人在 EMQX 看來都是本機**：ngrok 在外掛裡把連線轉給 EMQX，所以每個
+  經 ngrok 連入的用戶端，來源位址都是 `127.0.0.1`。EMQX 內建的授權規則（Authorization 的
+  File 來源，也就是 `acl.conf`）有一條
+  `{allow, {ipaddr, "127.0.0.1"}, all, ["$SYS/#", "#"]}`：本機可以發佈、訂閱所有主題，
+  包括 `#` 與 `$SYS/#`。結果是：ngrok 開著時，任何連得進來的用戶端（匿名的或任何一個帳號）
+  都能讀到所有裝置的訊息、也能發佈控制指令；你在 Dashboard 依帳號設定的主題權限，只要沒有
+  明確拒絕、落到這條內建規則，就會被放行，**帳號之間的權限隔離等於失效**。
+  - 只在需要時開啟，用完就關（`ngrok_enabled: false`）。
+  - 開啟前先關閉匿名連線：本外掛**預設允許匿名**（尚未建立任何驗證器時，EMQX 讓沒有帳密的
+    用戶端連入），照下方「在 Dashboard 開啟 MQTT 驗證」建立驗證器後才會擋掉。
+  - 每個 MQTT 帳號都用強密碼；能走 WebSocket 的裝置改用 Cloudflare Tunnel 連 8083。
+  - 從本機連線的 Home Assistant MQTT 整合也是 `127.0.0.1`、同樣靠這條規則；要在 Dashboard
+    調整這條規則前請一併考慮。本外掛不會改動 EMQX 的授權規則。
 
 ### 在 Dashboard 開啟 MQTT 驗證
 
@@ -143,12 +156,11 @@ ngrok_tcp_addr: ""
 - **安全性**：開啟後 EMQX 的 MQTT 連接埠會公開在網際網路上；**務必先在 Dashboard 設定 MQTT 驗證**，
   否則任何人都能匿名連入（見上方「安全性提醒」）
 - 8083（MQTT over WebSocket）不在 ngrok 範圍內，請改用 Cloudflare Tunnel
-- **來源位址**：ngrok 在本機把連線轉給 EMQX，所以經 ngrok 連入的用戶端在 EMQX 看來都來自
-  `127.0.0.1`，不能依 IP 封鎖或辨識。EMQX 內建的授權規則（Authorization 的 File，也就是
-  `acl.conf`）允許 `127.0.0.1` 訂閱 `#` 與 `$SYS/#`，這條規則也會套用到經 ngrok 連入的用戶端；
-  從本機連線的 Home Assistant MQTT 整合也是 `127.0.0.1`，調整前請一併考慮。
-  PaaS 版的「對外 MQTT 傳遞真實來源位址（PROXY protocol）」本 Add-on 沒有：ngrok 轉發的是
-  區網用戶端也在用的 TCP listener，在它上面開 PROXY protocol 會讓區網用戶端全部連不上
+- **來源位址**：經 ngrok 連入的用戶端在 EMQX 看來都是 `127.0.0.1`，不能依 IP 封鎖或辨識，
+  而且內建授權規則讓它們能讀寫所有主題（含 `#` 與 `$SYS/#`），帳號之間的權限隔離失效；
+  風險與建議見上方「安全性提醒」。PaaS 版的「對外 MQTT 傳遞真實來源位址（PROXY protocol）」
+  本 Add-on 沒有：ngrok 轉發的是區網用戶端也在用的 TCP listener，在它上面開 PROXY protocol
+  會讓區網用戶端全部連不上
 - TCP 位址穩定性：ngrok 自動指派的 TCP 位址在每次重啟後都可能改變；
   若需要重啟後仍維持固定的端口，請在 ngrok 帳號中設定保留的 TCP address 並填入 `ngrok_tcp_addr`
 

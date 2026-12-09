@@ -12,13 +12,17 @@ configuration:
     name: Public MQTT (ngrok)
     description: >-
       Publish raw MQTT as a public TCP address through your own ngrok account
-      (the address is printed in the add-on log). It forwards EMQX's TCP
-      listener: 1883, or the port set by EMQX_LISTENERS__TCP__DEFAULT__BIND in
-      the environment variables. ⚠ Public raw MQTT is plain TCP (no TLS) and
-      anyone who knows the address can try to connect: set up MQTT
-      authentication in the Dashboard first. 8083 (MQTT over WebSocket) does
-      not go through ngrok; use Cloudflare Tunnel for it. Takes effect when the
-      add-on restarts.
+      (plain TCP, no TLS; the address is printed in the add-on log). It
+      forwards EMQX's TCP listener: 1883, or the port set by
+      EMQX_LISTENERS__TCP__DEFAULT__BIND in the environment variables.
+      ⚠ While it is on, EMQX sees every client that comes in through ngrok as
+      127.0.0.1, which the built-in rules let read and write every topic (#
+      and $SYS/#): anyone who gets in can read all your devices' messages, and
+      per-account permissions no longer keep accounts apart. Turn it on only
+      when needed, after turning off anonymous access (allowed by default in
+      this add-on), and use strong MQTT passwords; see the security notes in
+      the documentation. 8083 (MQTT over WebSocket) does not go through ngrok;
+      use Cloudflare Tunnel for it. Takes effect when the add-on restarts.
   ngrok_authtoken:
     name: ngrok Authtoken
     description: >-
