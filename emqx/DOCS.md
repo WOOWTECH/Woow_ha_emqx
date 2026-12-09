@@ -7,7 +7,7 @@
 
 ## 版本說明
 
-- **Add-on 版本**：5.9.3（Home Assistant 顯示的版本）
+- **Add-on 版本**：5.9.4（Home Assistant 顯示的版本）
 - **EMQX Broker 版本**：5.8.9
 
 EMQX 5.8.9 是最後一個 Apache-2.0 開源版本；EMQX 5.9 以後（含 6.x）改為
