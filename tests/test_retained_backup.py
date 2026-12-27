@@ -39,6 +39,8 @@ EMQX_STUB = r"""#!/bin/bash
 policy=$(sed -n 's/.*file:read_file("\([^"]*\)").*/\1/p' <<< "$2")
 export=$(sed -n 's/.*file:write_file("\([^"]*\)".*/\1/p' <<< "$2")
 touch "$TEST_DIR/emqx.called"
+# While the hook is running, note any temp file that holds the ngrok secret.
+grep -rl ngrok-secret "$TEST_DIR/work" "$TEST_DIR/data/emqx" > "$TEST_DIR/secret.hits" 2>/dev/null
 cp "$policy" "$export"
 """
 
@@ -121,6 +123,15 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api=self.api)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.exported(), sorted(new, key=lambda r: r["topic"]))
+        self.assertClean()
+
+    def test_temp_files_hold_only_the_policy(self) -> None:
+        self.write_options([rule("old/topic")])
+        self.api_saved([rule("new/a")])
+        proc = self.run_hook(api=self.api)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.tmp / "emqx.called").exists())
+        self.assertEqual((self.tmp / "secret.hits").read_text(), "")
         self.assertClean()
 
     def test_unreachable_api_falls_back_to_options_json(self) -> None:
