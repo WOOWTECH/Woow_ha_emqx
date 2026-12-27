@@ -256,6 +256,73 @@ class AuthenticatedTunnelTest(NgrokHarness):
         self.assertNotIn("1883", RUN.read_text(encoding="utf-8").replace("11883", ""))
 
 
+class ReservedAddressFormatTest(NgrokHarness):
+    """ngrok_tcp_addr follows the PaaS rule for ngrok.remoteAddr (format host_port, 5.9.6)."""
+
+    VALID = {
+        "1.tcp.ngrok.io:12345": "1.tcp.ngrok.io:12345",
+        "203.0.113.7:20000": "203.0.113.7:20000",
+        "  1.TCP.NGROK.IO:12345  ": "1.tcp.ngrok.io:12345",
+        "tcp://1.tcp.ngrok.io:12345/": "1.tcp.ngrok.io:12345",
+        "a-b.example.com:1": "a-b.example.com:1",
+        "x.example.com:65535": "x.example.com:65535",
+    }
+    INVALID = ["localhost:1883", "1.tcp.ngrok.io", "1.tcp.ngrok.io:0", "1.tcp.ngrok.io:65536",
+               "1.tcp.ngrok.io:123456", "-a.example.com:1", "a-.example.com:1", "a..b:1",
+               "1.tcp.ngrok.io:12345/path", "x;touch /tmp/x", "tcp://bad host;touch /tmp/x",
+               "http://1.tcp.ngrok.io:12345", "\u00e4.example.com:1", "1.tcp.ngrok.io:12345:1",
+               ("a" * 64) + ".example.com:1", ".".join(["a" * 63] * 4) + ".io:1"]
+
+    def addr(self, value: str):
+        script = f"source {LIB}\nwoow_emqx::ngrok_remote_addr \"$1\""
+        return subprocess.run(["bash", "-c", script, "addr", value], capture_output=True, text=True,
+                              timeout=10, env={"PATH": os.environ["PATH"], "LANG": "C.UTF-8"})
+
+    def test_only_blanks_is_not_set(self) -> None:
+        proc = self.addr("   ")
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        broker = self.broker(SECURE)
+        proc = self.run_service(broker.port, ngrok_tcp_addr="   ")
+        self.assertEqual(self.ngrok_lines(proc),
+                         [f"tcp 127.0.0.1:{broker.port} --upstream-proxy-protocol=2 --log stdout"])
+        self.assertNotIn("[ERROR]", proc.stdout)
+
+    def test_valid_addresses_are_normalised(self) -> None:
+        for raw, want in self.VALID.items():
+            with self.subTest(raw=raw):
+                proc = self.addr(raw)
+                self.assertEqual((proc.returncode, proc.stdout), (0, want), proc.stderr)
+
+    def test_invalid_addresses_are_refused(self) -> None:
+        for raw in self.INVALID:
+            with self.subTest(raw=raw):
+                proc = self.addr(raw)
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""), proc.stderr)
+
+    def test_normalised_address_is_passed_on(self) -> None:
+        broker = self.broker(SECURE)
+        proc = self.run_service(broker.port, ngrok_tcp_addr="tcp://1.TCP.ngrok.io:12345/")
+        self.assertEqual(self.ngrok_lines(proc), [
+            f"tcp 127.0.0.1:{broker.port} --upstream-proxy-protocol=2 "
+            "--remote-addr=1.tcp.ngrok.io:12345 --log stdout"])
+        self.assertNotIn("[ERROR]", proc.stdout)
+
+    def test_wrong_address_is_not_handed_to_ngrok(self) -> None:
+        broker = self.broker(SECURE)
+        proc = self.run_service(broker.port, ngrok_tcp_addr="x; touch /tmp/woow-x")
+        self.assertEqual(self.ngrok_lines(proc),
+                         [f"tcp 127.0.0.1:{broker.port} --upstream-proxy-protocol=2 --log stdout"],
+                         proc.stdout + proc.stderr)
+        self.assertIn("[ERROR] 'ngrok_tcp_addr'", proc.stdout)
+        self.assertNotIn("remote-addr", proc.stdout)
+
+    def test_schema_stays_optional_text(self) -> None:
+        import yaml
+        config = yaml.safe_load((ROOT / "emqx/config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(config["schema"]["ngrok_tcp_addr"], "str?")
+        self.assertEqual(config["options"]["ngrok_tcp_addr"], "")
+
+
 class RefusedTunnelTest(NgrokHarness):
     def test_without_authentication_the_tunnel_stays_closed(self) -> None:
         broker = self.broker(OPEN)
