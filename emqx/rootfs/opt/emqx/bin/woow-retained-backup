@@ -51,6 +51,7 @@ saved_options() {
 }
 # Without the Supervisor API, the options of the last start.
 if ! saved_options > "$work/options"; then
+    printf '%s\n' 'EMQX retained backup could not read the saved add-on options; using the options from the last start.' >&2
     cat /data/options.json > "$work/options" 2>/dev/null || :
 fi
 

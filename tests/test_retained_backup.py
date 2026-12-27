@@ -20,6 +20,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "emqx/rootfs/opt/emqx/bin/woow-retained-backup"
 TOKEN = "0123456789abcdef" * 4
+FALLBACK_WARNING = (
+    "EMQX retained backup could not read the saved add-on options; "
+    "using the options from the last start."
+)
 
 CURL_STUB = r"""#!/bin/bash
 # Records its arguments and the config read from stdin, then answers like the
@@ -108,6 +112,16 @@ class HookHarness(unittest.TestCase):
         artifact = self.state / "retained-v2.json"
         return json.loads(artifact.read_text()) if artifact.exists() else None
 
+    def assertFellBack(self, proc, fell_back: bool = True) -> None:
+        """The fallback is reported once on stderr, never on the normal path,
+        and neither the token nor the Supervisor answer is printed."""
+        self.assertEqual(proc.stderr.count(FALLBACK_WARNING), 1 if fell_back else 0, proc.stderr)
+        self.assertNotIn(FALLBACK_WARNING, proc.stdout)
+        output = proc.stdout + proc.stderr
+        self.assertNotIn(TOKEN, output)
+        self.assertNotIn("ngrok-secret", output)
+        self.assertNotIn("Bearer", output)
+
     def assertClean(self) -> None:
         self.assertEqual(list(self.work.iterdir()), [])
         self.assertEqual(
@@ -123,6 +137,7 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api=self.api)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.exported(), sorted(new, key=lambda r: r["topic"]))
+        self.assertFellBack(proc, False)
         self.assertClean()
 
     def test_temp_files_hold_only_the_policy(self) -> None:
@@ -141,17 +156,21 @@ class OptionSourceTest(HookHarness):
                 proc = self.run_hook(api=api)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(self.exported(), [rule("old/topic")])
+                self.assertFellBack(proc)
                 self.assertClean()
 
     def test_unexpected_answers_fall_back_to_options_json(self) -> None:
         self.write_options([rule("old/topic")])
         for body in ('{"result": "error", "message": "no"}', '{"result": "ok", "data": []}',
-                     "not json", ""):
+                     "not json", "",
+                     '{"result": "error", "data": {"ngrok_authtoken": "ngrok-secret"}}'):
             with self.subTest(body=body):
                 self.api_answers(body)
                 proc = self.run_hook(api=self.api)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(self.exported(), [rule("old/topic")])
+                self.assertFellBack(proc)
+                self.assertNotIn(body or "\0", proc.stdout + proc.stderr)
 
     def test_without_token_the_api_is_not_called(self) -> None:
         self.write_options([rule("old/topic")])
@@ -160,6 +179,7 @@ class OptionSourceTest(HookHarness):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.exported(), [rule("old/topic")])
         self.assertFalse((self.tmp / "curl.args").exists())
+        self.assertFellBack(proc)
 
     def test_token_from_the_s6_container_environment(self) -> None:
         (self.s6_env / "SUPERVISOR_TOKEN").write_text(TOKEN)
@@ -168,6 +188,7 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api=self.api, token=None)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.exported(), [rule("new/topic")])
+        self.assertFellBack(proc, False)
 
     def test_request_and_token_handling(self) -> None:
         self.write_options([])
@@ -180,6 +201,7 @@ class OptionSourceTest(HookHarness):
         self.assertEqual((self.tmp / "curl.config").read_text(),
                          f'header = "Authorization: Bearer {TOKEN}"\n')
         self.assertNotIn("ngrok-secret", proc.stdout + proc.stderr)
+        self.assertFellBack(proc, False)
 
     def test_odd_token_is_not_put_into_the_curl_config(self) -> None:
         self.write_options([rule("old/topic")])
@@ -188,6 +210,8 @@ class OptionSourceTest(HookHarness):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.exported(), [rule("old/topic")])
         self.assertFalse((self.tmp / "curl.args").exists())
+        self.assertFellBack(proc)
+        self.assertNotIn("elsewhere", proc.stdout + proc.stderr)
 
     def test_saved_empty_policy_skips_the_export(self) -> None:
         self.write_options([rule("old/topic")])
@@ -198,6 +222,7 @@ class OptionSourceTest(HookHarness):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIsNone(self.exported())
                 self.assertFalse((self.tmp / "emqx.called").exists())
+                self.assertFellBack(proc, False)
 
     def test_invalid_saved_policy_fails_without_falling_back(self) -> None:
         self.write_options([rule("old/topic")])
@@ -205,6 +230,7 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api=self.api)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("EMQX retained backup policy is invalid.", proc.stderr)
+        self.assertFellBack(proc, False)
         self.assertIsNone(self.exported())
         self.assertClean()
 
@@ -212,6 +238,7 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api="down")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("EMQX retained backup policy is invalid.", proc.stderr)
+        self.assertFellBack(proc)
         self.assertClean()
 
     def test_post_clears_the_export_without_reading_options(self) -> None:
@@ -220,6 +247,7 @@ class OptionSourceTest(HookHarness):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIsNone(self.exported())
         self.assertFalse((self.tmp / "curl.args").exists())
+        self.assertFellBack(proc, False)
 
 
 class ValidationParityTest(HookHarness):
@@ -253,6 +281,7 @@ class ValidationParityTest(HookHarness):
                         self.write_options(rules)
                         proc = self.run_hook(api="down")
                     self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
+                    self.assertFellBack(proc, source == "options.json")
                     if ok:
                         self.assertEqual(self.exported(), sorted(rules, key=lambda r: r["topic"]))
                     else:
