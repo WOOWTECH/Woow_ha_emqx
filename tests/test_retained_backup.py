@@ -4,7 +4,8 @@ the portable_retained policy from.
 The hook runs inside the add-on container. Here it runs with plain bash, its
 absolute paths redirected into a temporary directory, a stub `curl` for the
 Supervisor API and a stub `emqx eval` that writes the policy it was given as
-the export, so the test sees which policy reached the broker.
+the export, so the test sees which policy reached the broker. The stderr of
+the container's main process (the add-on log) is a file here.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ class HookHarness(unittest.TestCase):
         self.s6_env.mkdir()
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
+        self.addon_log = self.tmp / "addon.log"
         for name, text in (("curl", CURL_STUB), ("emqx", EMQX_STUB)):
             path = self.bin / name
             path.write_text(text)
@@ -80,6 +82,7 @@ class HookHarness(unittest.TestCase):
             ("/opt/emqx/bin/emqx", str(self.bin / "emqx")),
             ("/data/options.json", str(self.options)),
             ("/data/emqx", str(self.state)),
+            ("/proc/1/fd/2", str(self.addon_log)),
         ):
             self.assertIn(old, script)
             script = script.replace(old, new)
@@ -104,20 +107,28 @@ class HookHarness(unittest.TestCase):
             env["TEST_API"] = api
         if token is not None:
             env["SUPERVISOR_TOKEN"] = token
+        if not self.addon_log.is_dir():
+            self.addon_log.write_text("")
         return subprocess.run(
             ["bash", str(self.hook), mode], env=env, capture_output=True, text=True, timeout=30
         )
+
+    def logged(self) -> str:
+        """What the hook wrote to the add-on log during the last run."""
+        return self.addon_log.read_text() if self.addon_log.is_file() else ""
 
     def exported(self):
         artifact = self.state / "retained-v2.json"
         return json.loads(artifact.read_text()) if artifact.exists() else None
 
     def assertFellBack(self, proc, fell_back: bool = True) -> None:
-        """The fallback is reported once on stderr, never on the normal path,
-        and neither the token nor the Supervisor answer is printed."""
+        """The fallback is reported once on stderr and once in the add-on log
+        (Supervisor drops the hook's own output when it succeeds), never on the
+        normal path, and neither the token nor the Supervisor answer is printed."""
         self.assertEqual(proc.stderr.count(FALLBACK_WARNING), 1 if fell_back else 0, proc.stderr)
+        self.assertEqual(self.logged().count(FALLBACK_WARNING), 1 if fell_back else 0, self.logged())
         self.assertNotIn(FALLBACK_WARNING, proc.stdout)
-        output = proc.stdout + proc.stderr
+        output = proc.stdout + proc.stderr + self.logged()
         self.assertNotIn(TOKEN, output)
         self.assertNotIn("ngrok-secret", output)
         self.assertNotIn("Bearer", output)
@@ -170,7 +181,7 @@ class OptionSourceTest(HookHarness):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(self.exported(), [rule("old/topic")])
                 self.assertFellBack(proc)
-                self.assertNotIn(body or "\0", proc.stdout + proc.stderr)
+                self.assertNotIn(body or "\0", proc.stdout + proc.stderr + self.logged())
 
     def test_without_token_the_api_is_not_called(self) -> None:
         self.write_options([rule("old/topic")])
@@ -230,6 +241,7 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api=self.api)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("EMQX retained backup policy is invalid.", proc.stderr)
+        self.assertEqual(self.logged().count("EMQX retained backup policy is invalid."), 1)
         self.assertFellBack(proc, False)
         self.assertIsNone(self.exported())
         self.assertClean()
@@ -238,7 +250,17 @@ class OptionSourceTest(HookHarness):
         proc = self.run_hook(api="down")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("EMQX retained backup policy is invalid.", proc.stderr)
+        self.assertEqual(self.logged().count("EMQX retained backup policy is invalid."), 1)
         self.assertFellBack(proc)
+        self.assertClean()
+
+    def test_unusable_addon_log_does_not_stop_the_hook(self) -> None:
+        self.write_options([rule("old/topic")])
+        self.addon_log.mkdir()
+        proc = self.run_hook(api="down")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr.count(FALLBACK_WARNING), 1, proc.stderr)
+        self.assertEqual(self.exported(), [rule("old/topic")])
         self.assertClean()
 
     def test_post_clears_the_export_without_reading_options(self) -> None:

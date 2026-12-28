@@ -21,6 +21,15 @@ case "$1" in
         ;;
 esac
 
+# Supervisor runs this hook with docker exec and keeps its output only when
+# the hook fails, and then only in its own debug log. The add-on log members
+# read is the output of the container's main process, so every message also
+# goes there. A broken or missing log stream never stops the hook.
+say() {
+    printf '%s\n' "$1" >&2
+    (printf '%s\n' "$1" >> /proc/1/fd/2) 2>/dev/null || :
+}
+
 work=$(mktemp -d /tmp/woow-emqx-backup-XXXXXXXX)
 staged=
 cleanup() {
@@ -51,7 +60,7 @@ saved_options() {
 }
 # Without the Supervisor API, the options of the last start.
 if ! saved_options > "$work/options"; then
-    printf '%s\n' 'EMQX retained backup could not read the saved add-on options; using the options from the last start.' >&2
+    say 'EMQX retained backup could not read the saved add-on options; using the options from the last start.'
     cat /data/options.json > "$work/options" 2>/dev/null || :
 fi
 
@@ -68,7 +77,7 @@ if ! jq -ce '
       else error("invalid portable_retained")
       end
 ' "$work/options" > "$work/policy" 2>/dev/null; then
-    printf '%s\n' 'EMQX retained backup policy is invalid.' >&2
+    say 'EMQX retained backup policy is invalid.'
     exit 1
 fi
 if jq -e 'length == 0' "$work/policy" >/dev/null; then
@@ -110,7 +119,7 @@ ERLANG
 )
 if ! timeout 30 /opt/emqx/bin/emqx eval "$expression" >/dev/null 2>&1 ||
         [[ ! -s "$work/export" || ! -f "$work/export" || -L "$work/export" ]]; then
-    printf '%s\n' 'EMQX could not verify all selected retained messages for backup.' >&2
+    say 'EMQX could not verify all selected retained messages for backup.'
     exit 1
 fi
 
