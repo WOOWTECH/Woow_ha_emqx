@@ -228,6 +228,34 @@ class EnvVarLogTest(ServiceHarness):
         self.assertEqual(exported["EMQX_LOG_DIR"], "/config/log")
 
 
+class RetainerStorageTest(ServiceHarness):
+    """Add-on 5.9.6: retained messages live in Mnesia disc_copies under the
+    persistent data dir, so a restart or an update keeps them."""
+
+    def test_retained_messages_are_kept_on_disk(self) -> None:
+        proc, _, exported = self.run_service()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(exported["EMQX_RETAINER__BACKEND__STORAGE_TYPE"], "disc")
+        self.assertEqual(exported["EMQX_NODE__DATA_DIR"], f"{self.state}/data")
+
+    def test_only_the_storage_type_is_set(self) -> None:
+        _, _, exported = self.run_service()
+        retainer = sorted(k for k in exported if k.startswith("EMQX_RETAINER__"))
+        self.assertEqual(retainer, ["EMQX_RETAINER__BACKEND__STORAGE_TYPE"])
+
+    def test_existing_install_keeps_its_database(self) -> None:
+        self.make_db("emqx@homeassistant.local")
+        _, _, exported = self.run_service()
+        self.assertEqual(exported["EMQX_NODE__NAME"], "emqx@homeassistant.local")
+        self.assertEqual(exported["EMQX_RETAINER__BACKEND__STORAGE_TYPE"], "disc")
+        self.assertTrue((self.state / "data/mnesia/emqx@homeassistant.local").is_dir())
+
+    def test_env_vars_can_choose_ram(self) -> None:
+        self.set_env_vars([("EMQX_RETAINER__BACKEND__STORAGE_TYPE", "ram")])
+        _, _, exported = self.run_service()
+        self.assertEqual(exported["EMQX_RETAINER__BACKEND__STORAGE_TYPE"], "ram")
+
+
 class NgrokListenerTest(ServiceHarness):
     """The ngrok tunnel's own listener (add-on 5.9.3): added only with ngrok and
     PROXY protocol on, loopback-only, PROXY protocol, no anonymous clients; env_vars
